@@ -308,6 +308,19 @@ The following table lists the available npm scripts for this project.
 | `npm start` | Run the server normally (`node server.js`) |
 | `npm run dev` | Run the server in watch mode (`node --watch server.js`) |
 
+## Rust implementation
+
+A Rust port of the server lives in this repository alongside the Node.js one. It
+speaks the same API, uses the same SQLite schema, and keeps the browser client
+unchanged, so either server can run against the same database. See
+[RUST.md](RUST.md) for the layout, the deliberate differences (HTTPS is a compile-
+time feature) and how to build and test it.
+
+```bash
+cargo build --release
+./target/release/fuse
+```
+
 ## License
 
 MIT

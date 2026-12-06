@@ -1,0 +1,43 @@
+[package]
+name = "fuse"
+version = "1.0.0"
+edition = "2021"
+description = "Fuse - File transfer with Security and Encryption"
+license = "MIT"
+
+[[bin]]
+name = "fuse"
+path = "src/main.rs"
+
+[features]
+default = []
+# HTTPS via rustls. Off by default because it needs a C toolchain (cmake plus a
+# C compiler) to build aws-lc-rs. Plain HTTP needs no C toolchain at all.
+tls = ["dep:axum-server"]
+
+[dependencies]
+argon2 = "0.5"
+axum = { version = "0.8", features = ["multipart"] }
+axum-server = { version = "0.7", features = ["tls-rustls"], optional = true }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dotenvy = "0.15"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+# Matches the rand_core that `password-hash`/`argon2` use; enabling `getrandom`
+# supplies the `OsRng` those crates expect for salt generation.
+rand_core = { version = "0.6", features = ["getrandom"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "timeout"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"

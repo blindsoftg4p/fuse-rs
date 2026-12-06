@@ -4,3 +4,8 @@ fuse.db
 fuse.db-shm
 fuse.db-wal
 .env
+/target
+.smoke/
+.fuse-server.log
+.agents/
+.claude/

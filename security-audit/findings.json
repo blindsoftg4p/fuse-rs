@@ -1,0 +1,377 @@
+[
+  {
+    "verdict": "rejected",
+    "fingerprint": "chunk-complete-budget-race",
+    "title": "Concurrent chunked completions could overshoot the storage budget",
+    "description": "Suspected that two concurrent /api/upload/complete calls each pass assert_storage_budget and insert a fuse row, pushing committed bytes past FUSE_MAX_TOTAL_STORAGE_BYTES.",
+    "claimed_root_cause": "assert_storage_budget runs before assemble_chunks/insert without a reservation, mirroring the read-then-act race fixed for single-shot uploads.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/routes/upload.rs",
+        "line": 243,
+        "scope": "complete",
+        "description": "complete() checks the budget with exclude_upload_id before assembling."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/upload.rs",
+        "line": 705,
+        "scope": "register_chunk_session",
+        "description": "Every in-flight session's declared totalSize already counts toward storage_usage()."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/routes/upload.rs",
+        "line": 243,
+        "description": "complete() calls assert_storage_budget(total_size, Some(&upload_id))."
+      },
+      {
+        "file": "src/state.rs",
+        "line": 86,
+        "description": "storage_usage(exclude) still counts every other in-flight chunk session's declared bytes."
+      }
+    ],
+    "reason": "A completing session must already have chunk bytes equal to its declared totalSize (received_size != total_size is rejected), and that declared size is included in storage_usage() for every other session. Two concurrent completions therefore cannot both pass: the second sees the first session's declared bytes still counted until release. The atomic reservation added to the single-shot path (reserve_storage_budget) closes the remaining read-then-act window."
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "chunk-uploadid-path-traversal",
+    "title": "Path traversal through the chunked uploadId",
+    "description": "Suspected that /api/upload/chunk and /api/upload/complete join an attacker-controlled uploadId onto the chunk directory, allowing writes or reads outside uploads/.chunks.",
+    "claimed_root_cause": "uploadId is taken from the multipart field or JSON body and passed to Path::join without validation.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/routes/upload.rs",
+        "line": 170,
+        "scope": "chunk",
+        "description": "chunk() reads uploadId from the multipart fields."
+      },
+      {
+        "kind": "sink",
+        "file": "src/routes/upload.rs",
+        "line": 771,
+        "scope": "chunk_upload_dir",
+        "description": "chunk_upload_dir accepts only 16-64 characters of [A-Za-z0-9_-] before joining."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/routes/upload.rs",
+        "line": 771,
+        "description": "chunk_upload_dir rejects length outside 16..=64 and any character outside the URL-safe alphabet."
+      },
+      {
+        "file": "src/routes/upload.rs",
+        "line": 171,
+        "description": "chunk() answers 404 when that validation fails, before any filesystem access."
+      }
+    ],
+    "reason": "Every path component derived from client input is either a server-generated nanoid or a validated integer index; '..' and separators are rejected by chunk_upload_dir, and chunk_index must parse as a non-negative integer below totalChunks."
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "ip-trust-proxy-requester-key",
+    "title": "Credential rate limiters honour X-Forwarded-For from any peer, even with a named trusted proxy",
+    "description": "With a named or hop-count FUSE_TRUST_PROXY (the README recommends loopback or the proxy address), a client that is not the trusted proxy can still choose its own credential-limiter key by sending X-Forwarded-For. Rotating that header bypasses the per-address claim-code, password and account-login attempt limits, leaving only the server-wide Argon2 concurrency cap.",
+    "root_cause": "resolve_client_ip applies the trust_proxy restriction only to the anonymous key. The requester key takes the first X-Forwarded-For value whenever trust_proxy is not None, regardless of whether the direct peer matches the named rule or the hop count.",
+    "intended_behavior": "X-Forwarded-For is honoured only when the direct peer is a configured trusted proxy (trust proxy = true, a matching named address/subnet, or the documented hop distance), so a client that reaches the listener directly cannot reset its own attempt counters. README documents FUSE_TRUST_PROXY as 'Prefer a trusted address such as loopback or your proxy's IP/subnet'.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/ip.rs",
+        "line": 26,
+        "scope": "resolve_client_ip",
+        "description": "requester = first X-Forwarded-For value for any trust_proxy value except None."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/ip.rs",
+        "line": 32,
+        "scope": "resolve_client_ip",
+        "description": "anonymous, in contrast, applies the Named peer-match check."
+      },
+      {
+        "kind": "sink",
+        "file": "src/routes/fuse.rs",
+        "line": 305,
+        "scope": "download",
+        "description": "The password attempt tracker is keyed on fuse id plus client.requester."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/ip.rs",
+        "line": 28,
+        "description": "requester arm matches (_, Some(forwarded)) and returns the header value for Hop and Named as well."
+      },
+      {
+        "file": "src/ip.rs",
+        "line": 33,
+        "description": "anonymous requires the direct peer to match a named rule before trusting the header."
+      },
+      {
+        "file": "src/routes/account.rs",
+        "line": 132,
+        "description": "Account login checks state.login_attempts against client.requester."
+      },
+      {
+        "file": "src/routes/fuse.rs",
+        "line": 233,
+        "description": "Claim-code attempts are keyed on fuse.id plus client.requester."
+      },
+      {
+        "file": "README.md",
+        "line": 189,
+        "description": "Documents the intended trust semantics: prefer loopback or the proxy address, never true."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "FUSE_TRUST_PROXY is set to a named address/subnet (e.g. loopback) or a hop count; the default empty setting is not affected."
+      },
+      {
+        "kind": "network_routing",
+        "description": "The attacker can reach the listener from an address that is not the named trusted proxy (direct LAN/tailnet access, or a proxy that forwards client-supplied X-Forwarded-For)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Unauthenticated network client that can reach the app's listener on a port other than the trusted proxy, holding a password-protected share link.",
+      "payloads": [
+        "X-Forwarded-For: 10.9.0.1",
+        "X-Forwarded-For: 10.9.0.2 (incremented per guess)"
+      ],
+      "instructions": [
+        "Run the binary from a scratch directory with FUSE_ALLOW_INSECURE_DEFAULTS=true FUSE_PORT=5099 FUSE_UPLOAD_DIR=./uploads FUSE_TRUST_PROXY=loopback so the named trusted proxy is loopback only.",
+        "Send 15 POST /api/account/login requests to http://<lan-ip>:5099 with a well-formed 43-character authenticator and a different X-Forwarded-For value each time.",
+        "Repeat the same 11 requests without the header as the control."
+      ],
+      "observed_result": "The 15 rotating-header logins from 192.168.1.7 all returned 403, while the 11 header-less logins from the same peer returned 10 x 403 followed by 429 - the header, not the peer, selected the limiter bucket."
+    },
+    "remediation": {
+      "strategy": "Apply the same peer check to the requester key that the anonymous key already performs, so a header is honoured only for trust_proxy = Any or for a peer that matches the named rules or the hop distance. Keep the credential limiters keyed on that resolved address.",
+      "code_changes": [
+        {
+          "file_name": "src/ip.rs",
+          "fixed_code": "    let forwarded_trusted = match &config.trust_proxy {\n        TrustProxy::Any => forwarded.clone(),\n        TrustProxy::Hop(hops) => peer_ip\n            .filter(|_| *hops >= 1)\n            .and(forwarded.clone()),\n        TrustProxy::Named(names) => match peer_ip {\n            Some(ip) if names.iter().any(|rule| peer_matches(ip, rule)) => forwarded.clone(),\n            _ => None,\n        },\n        TrustProxy::None => None,\n    };\n\n    let requester = forwarded_trusted.clone().unwrap_or_else(|| peer_key.clone());\n    let anonymous = forwarded_trusted.unwrap_or_else(|| peer_key.clone());"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Requires a named/hop trust_proxy setting and a path to the listener that is not the trusted proxy; both are common for a self-hosted share server exposed on a LAN or tailnet."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Removes the per-address lockout on password-protected share links and account logins, allowing sustained guessing limited only by the 4-slot/20-queue Argon2 gate."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Source trace is explicit and the bypass was reproduced locally with a bounded loopback-only run against a scratch database."
+    }
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "session-token-forgery",
+    "title": "Session token forgery or expiry bypass",
+    "description": "Suspected that the stateless Authorization bearer token could be forged, extended past its expiry, or replayed after account deletion.",
+    "claimed_root_cause": "The token carries the account id and expiry in an unsigned or weakly signed payload.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/security.rs",
+        "line": 172,
+        "scope": "verify_session_token",
+        "description": "Checks the HMAC over the payload before decoding it."
+      },
+      {
+        "kind": "sink",
+        "file": "src/routes/account.rs",
+        "line": 35,
+        "scope": "require_account",
+        "description": "Rejects the token when the account row no longer exists."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/security.rs",
+        "line": 179,
+        "description": "signature is compared with safe_hash_equals before the payload is decoded."
+      },
+      {
+        "file": "src/routes/account.rs",
+        "line": 43,
+        "description": "Deleted accounts invalidate outstanding tokens immediately."
+      }
+    ],
+    "reason": "Forging or editing a token requires the HMAC-SHA256 key, the comparison is constant-time, expiry is checked as now > expires_at, and require_account verifies the account still exists."
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "upload-chunk-storage-budget",
+    "title": "Chunked uploads write unbounded bytes past FUSE_MAX_TOTAL_STORAGE_BYTES",
+    "description": "An unauthenticated client can start a chunked upload declaring a 1-byte total, then post chunks of any size, any number of times, to any chunk index. /api/upload/chunk has no rate limiter and no storage-budget check, and it accepts a totalSize that never has to match the bytes actually written. The documented total-storage ceiling is therefore bypassed and ciphertext accumulates on disk until the 24-hour chunk TTL.",
+    "root_cause": "Chunked uploads are the only upload path with neither a rate limiter nor assert_storage_budget: /api/upload/chunk validates totalSize only through the per-request max-file-size check, and the storage accounting uses the totalSize declared at /api/upload/start (1 byte in the reproduction). Nothing sums the chunk bytes already written against the declared total or the remaining budget before the next chunk is renamed into place.",
+    "intended_behavior": "Total bytes of stored uploads plus in-progress chunked uploads stay below FUSE_MAX_TOTAL_STORAGE_BYTES (documented default 10 GiB), and a body that cannot fit is refused with 507 before it is written - which is what /api/upload already does.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/routes/upload.rs",
+        "line": 157,
+        "scope": "chunk",
+        "description": "Unauthenticated /api/upload/chunk handler (route registered at src/routes/mod.rs:35)."
+      },
+      {
+        "kind": "propagation",
+        "file": "src/routes/upload.rs",
+        "line": 163,
+        "scope": "chunk",
+        "description": "Accepts one chunk up to upload_chunk_size_bytes + 1 MiB, with totalSize taken from this request and never reconciled with bytes already stored."
+      },
+      {
+        "kind": "sink",
+        "file": "src/routes/upload.rs",
+        "line": 197,
+        "scope": "chunk",
+        "description": "Renames the spooled chunk to {chunk_index}.part in uploads/.chunks with no budget check and any index permitted by the request's own totalChunks value."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/routes/upload.rs",
+        "line": 119,
+        "description": "start() checks the budget against the client-declared totalSize, which the reproduction sets to 1."
+      },
+      {
+        "file": "src/routes/upload.rs",
+        "line": 137,
+        "description": "The session is registered with that declared totalSize, so storage_usage() counts 1 byte, not the bytes on disk."
+      },
+      {
+        "file": "src/routes/upload.rs",
+        "line": 163,
+        "description": "chunk() has no limit_upload_* limiter and no assert_storage_budget call; only validate_encrypted_upload_size applies."
+      },
+      {
+        "file": "src/routes/upload.rs",
+        "line": 335,
+        "description": "The single-shot path does check the budget before writing, which is the control the chunk path bypasses."
+      },
+      {
+        "file": "src/routes/upload.rs",
+        "line": 758,
+        "description": "Chunk directories are only removed after chunk_upload_ttl (default 24 hours), so written bytes persist for that window."
+      },
+      {
+        "file": "src/config.rs",
+        "line": 157,
+        "description": "FUSE_MAX_TOTAL_STORAGE_BYTES default 10 GiB, documented as covering in-progress chunked uploads."
+      },
+      {
+        "file": "RUST.md",
+        "line": 30,
+        "description": "Claims the same total-storage budget including in-progress chunked uploads."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authentication_level",
+        "description": "No authentication or share link is needed; any client that can reach the listener can call /api/upload/start and /api/upload/chunk."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "FUSE_MAX_TOTAL_STORAGE_BYTES is at or above its default 10 GiB (0 disables the ceiling entirely)."
+      },
+      {
+        "kind": "timing_dependency",
+        "description": "Bytes written remain on disk until the chunk TTL (default 24 hours) or the next cleanup pass."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Unauthenticated network client with access to the HTTP listener and no knowledge of any share link or account.",
+      "payloads": [
+        "POST /api/upload/start {\"totalSize\":1}",
+        "POST /api/upload/chunk multipart: file=<1 MiB>, uploadId=<returned>, totalSize=1, totalChunks=1, chunkIndex=0"
+      ],
+      "instructions": [
+        "Run target/debug/fuse.exe from a scratch directory with FUSE_ALLOW_INSECURE_DEFAULTS=true FUSE_PORT=5099 FUSE_UPLOAD_DIR=./uploads FUSE_MAX_TOTAL_STORAGE_BYTES=65536.",
+        "POST /api/upload/start with {\"totalSize\":1} and keep the returned uploadId.",
+        "POST /api/upload/chunk with a 1 MiB file part and fields uploadId, totalSize=1, totalChunks=1, chunkIndex=0.",
+        "Measure the bytes under uploads/.chunks and compare them with the 65,536-byte budget; repeat with a fresh chunkIndex to keep adding bytes.",
+        "Send the same 1 MiB file to /api/upload as a control."
+      ],
+      "observed_result": "The chunk request returned 200 and left 1,048,641 bytes under uploads/.chunks against a 65,536-byte budget, while the database still accounted 0 bytes; the identical single-shot upload returned 507 {\"error\":\"The server's storage budget is full. Please try again later.\"}."
+    },
+    "remediation": {
+      "strategy": "Enforce the budget and the declared total at the chunk sink. In chunk(), after parsing the chunk, reject it unless the session's stored bytes plus this chunk stay within the totalSize declared at start and assert_storage_budget(chunk_bytes, Some(upload_id)) passes; count actual bytes per session rather than the declared total, and apply a per-address chunk limiter. Add a regression test that writes more bytes than a tiny budget and expects 507.",
+      "code_changes": [
+        {
+          "file_name": "src/routes/upload.rs",
+          "fixed_code": "    let chunk_bytes = file.size as i64;\n    let already = state\n        .storage\n        .lock()\n        .unwrap()\n        .sessions\n        .get(&upload_id)\n        .map(|session| session.received)\n        .unwrap_or(0);\n    if already + chunk_bytes > total_size {\n        return Err(ApiError::bad_request(\"Uploaded chunks exceed the declared size.\"));\n    }\n    assert_storage_budget(&state, chunk_bytes, Some(&upload_id))?;"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "Unauthenticated, two simple requests, no limiter on the chunk endpoint and no need to complete the upload."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Unbounded disk and inode growth defeats the operator's explicit total-storage ceiling and can stop the shared service when the volume fills; bytes stay until the 24-hour TTL."
+      },
+      "overall_severity": "high"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Source trace is direct and the bypass was reproduced locally on a scratch database; actual disk exhaustion was not driven to completion, only a bounded 16x overshoot beyond the configured budget."
+    }
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "upload-filename-traversal",
+    "title": "Path traversal or header injection through the uploaded filename",
+    "description": "Suspected that a crafted multipart filename or originalName could escape the upload directory or inject a Content-Disposition header on download.",
+    "claimed_root_cause": "The client filename is joined onto the upload directory or interpolated into the download header.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "src/routes/upload.rs",
+        "line": 839,
+        "scope": "single",
+        "description": "The stored filename is reduced to its last path component before use."
+      },
+      {
+        "kind": "sink",
+        "file": "src/routes/fuse.rs",
+        "line": 377,
+        "scope": "download",
+        "description": "Content-Disposition uses percent-encoded output and rejects an invalid HeaderValue."
+      }
+    ],
+    "evidence": [
+      {
+        "file": "src/routes/upload.rs",
+        "line": 839,
+        "description": "normalize_original_name splits on / and \\, trims, falls back to 'file', and caps at 255 characters; the on-disk path is always the server-generated nanoid."
+      },
+      {
+        "file": "src/routes/upload.rs",
+        "line": 856,
+        "description": "encode_uri_component percent-encodes everything outside the unreserved set."
+      },
+      {
+        "file": "src/routes/fuse.rs",
+        "line": 377,
+        "description": "The header is only inserted when HeaderValue::from_str accepts it."
+      }
+    ],
+    "reason": "The filesystem path is never derived from the client filename, and the download header is percent-encoded and validated, so neither traversal nor header injection is reachable."
+  }
+]

@@ -1,0 +1,17 @@
+{
+  "run_id": "run-1",
+  "repo": "fuserust",
+  "target": "C:/fuserust",
+  "source_ref": "b6dc597 (Harden share-link downloads and anonymous upload controls) plus the uncommitted Rust port: src/, Cargo.toml, Cargo.lock, RUST.md, README.md and .gitignore changes are untracked/modified",
+  "profile": "standard-intent, single reviewer",
+  "scope_paths": ["src/", "Cargo.toml", "RUST.md", "README.md", ".env.example", "public/"],
+  "budget": null,
+  "execution_policy": "sandboxed-source-and-local-only",
+  "execution_policy_deviation": "No OS-enforced sandbox was available on this Windows host. The two local reproductions ran the exact debug binary from a scratch working directory (scratch SQLite file, scratch upload directory), bound to a listener reachable only on loopback/LAN, with the app reached only through that listener. No deployed endpoint or external service was contacted.",
+  "prior_runs": ["SECURITY-AUDIT.md (Node app, first audit)", "security-audit2.md (Node app, second audit)"],
+  "prior_run_use": "Read as calibration only. Those runs audited server.js/db.js, not this Rust port; no record was carried forward as a confirmation.",
+  "companion_files": ["WEB-PROTOCOL-AND-AUTH.md", "RESOURCE-EXHAUSTION-AND-AVAILABILITY.md", "ATTACK-CLASSES.md"],
+  "shared_file_owners": {"findings.json": "parent", "REPORT.md": "parent", "FINDINGS-DETAIL.md": "parent"},
+  "run_status": "incomplete",
+  "incomplete_reason": "single_reviewer_no_subagent_delegation_no_os_sandbox_and_windows_validator_refusal"
+}
