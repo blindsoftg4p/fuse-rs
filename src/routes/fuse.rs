@@ -38,13 +38,12 @@ pub fn check_available(state: &AppState, fuse: Option<FuseRow>) -> Result<FuseRo
         return Err(gone("This share link has expired."));
     }
 
-    if let Some(expires_at) = fuse.expires_at.as_deref() {
-        if let Some(deadline) = parse_sqlite_datetime(expires_at) {
-            if deadline <= chrono::Utc::now().naive_utc() {
-                cleanup_fuse(state, &fuse);
-                return Err(gone("This share link has expired."));
-            }
-        }
+    // The comparison happens in SQL (see `FUSE_COLUMNS`), where an expiry it
+    // cannot parse counts as expired. Parsing here instead would let a damaged
+    // value skip this check entirely and keep a fuse alive forever.
+    if fuse.expired != 0 {
+        cleanup_fuse(state, &fuse);
+        return Err(gone("This share link has expired."));
     }
 
     if let Some(max_downloads) = fuse.max_downloads {
@@ -55,10 +54,6 @@ pub fn check_available(state: &AppState, fuse: Option<FuseRow>) -> Result<FuseRo
     }
 
     Ok(fuse)
-}
-
-fn parse_sqlite_datetime(value: &str) -> Option<chrono::NaiveDateTime> {
-    chrono::NaiveDateTime::parse_from_str(value.trim(), "%Y-%m-%d %H:%M:%S").ok()
 }
 
 /// Marks the fuse blown immediately, but defers the unlink while a response still
@@ -382,16 +377,4 @@ pub async fn download(
     }
 
     Ok(response)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sqlite_datetime_parsing_is_strict() {
-        assert!(parse_sqlite_datetime("2026-01-02 03:04:05").is_some());
-        assert!(parse_sqlite_datetime("2026-01-02T03:04:05Z").is_none());
-        assert!(parse_sqlite_datetime("").is_none());
-    }
 }

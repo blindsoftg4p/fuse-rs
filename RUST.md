@@ -7,10 +7,9 @@ in Rust with the same URLs, JSON shapes, headers and database schema.
 
 ## What is the same
 
-- **Database**: same `fuse.db` SQLite file, same `fuses` / `accounts` schema,
-  same incremental `ALTER TABLE` migrations and the same startup repair for
-  unparseable `expires_at` values. Either server can open a database the other
-  created.
+- **Database**: same `fuse.db` SQLite file, same `fuses` / `accounts` schema
+  and the same incremental `ALTER TABLE` migrations. Either server can open a
+  database the other created.
 - **Wire protocol**: the same endpoints, multipart field names (`file`,
   `uploadId`, `chunkIndex`, `totalChunks`, `totalSize`, `originalName`,
   `expiresAt`, `maxDownloads`, `password`, `claimRequired`), the same v2 STREAM
@@ -58,6 +57,13 @@ in Rust with the same URLs, JSON shapes, headers and database schema.
   was itself checked against the storage budget, and the session can never exceed
   it. Accounting is per chunk index, so a re-sent chunk replaces its size instead
   of counting twice; a session lost to a restart is rebuilt from its directory.
+- **An unreadable `expires_at` means expired.** The Node server treats a value
+  SQLite's `datetime()` cannot parse as "no expiry"; the Rust server treats it as
+  expired, so the next access or cleanup pass blows the fuse and deletes the
+  file. Uploads validate the column, so only rows damaged or edited outside the
+  server can reach this path, and losing such a row is the fail-closed choice.
+  The comparison runs in SQL for both the metadata gate and the atomic download
+  reservation, so no stricter Rust parser can disagree with it.
 - **The Rust server has no test-only module exports.** The Node server exposes
   helpers when imported; the Rust port is a binary with unit tests in each module.
 
@@ -69,6 +75,7 @@ in Rust with the same URLs, JSON shapes, headers and database schema.
 | `src/config.rs` | Every `FUSE_*` environment variable |
 | `src/db.rs` | SQLite schema, migrations and queries |
 | `src/security.rs` | HMAC, Argon2id, session tokens, ids, encodings |
+| `src/time.rs` | UTC epoch seconds, `createdAt` and expiry formatting |
 | `src/limits.rs` | Attempt trackers, request limiter, Argon2 gate |
 | `src/ip.rs` | `trust proxy` resolution and base-path stripping |
 | `src/error.rs` | JSON API errors |
@@ -81,9 +88,9 @@ in Rust with the same URLs, JSON shapes, headers and database schema.
 
 ## Building
 
-Rust 1.94 or newer. Bundled SQLite compiles a C library, so a C toolchain is
-needed (the MSVC Build Tools workload on Windows, or a MinGW-w64 gcc). TLS
-additionally needs cmake.
+Rust 1.94 or newer, which `Cargo.toml` declares as `rust-version`. Bundled
+SQLite compiles a C library, so a C toolchain is needed (the MSVC Build Tools
+workload on Windows, or a MinGW-w64 gcc). TLS additionally needs cmake.
 
 ```bash
 cargo build --release

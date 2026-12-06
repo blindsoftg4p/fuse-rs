@@ -22,6 +22,9 @@ pub struct FuseRow {
     pub max_downloads: Option<i64>,
     pub download_count: i64,
     pub expires_at: Option<String>,
+    /// Whether `expires_at` is past or cannot be parsed at all. SQLite computes
+    /// it in `FUSE_COLUMNS`; it is not a stored column.
+    pub expired: i64,
     pub created_at: String,
     pub blown: i64,
     pub owner_token_hash: Option<String>,
@@ -71,6 +74,7 @@ fn map_fuse(row: &Row<'_>) -> rusqlite::Result<FuseRow> {
         max_downloads: row.get("max_downloads")?,
         download_count: row.get("download_count")?,
         expires_at: row.get("expires_at")?,
+        expired: row.get("expired")?,
         created_at: row.get("created_at")?,
         blown: row.get("blown")?,
         owner_token_hash: row.get("owner_token_hash")?,
@@ -92,10 +96,20 @@ fn map_account(row: &Row<'_>) -> rusqlite::Result<AccountRow> {
     })
 }
 
+/// `expired` is computed in SQL, not parsed in Rust: SQLite accepts every
+/// datetime format the Node server may have written, and a value it cannot parse
+/// counts as expired. Treating an unreadable value as "no expiry" would turn a
+/// damaged or tampered row into a link that never dies.
 const FUSE_COLUMNS: &str = "\
     id, original_name, file_path, size, password_hash, max_downloads, download_count,
     expires_at, created_at, blown, owner_token_hash, claim_code_hash, claim_required,
-    claimed, claimed_at, account_id, vault_blob";
+    claimed, claimed_at, account_id, vault_blob,
+    (CASE
+        WHEN expires_at IS NULL THEN 0
+        WHEN datetime(expires_at) IS NULL THEN 1
+        WHEN datetime(expires_at) <= datetime('now') THEN 1
+        ELSE 0
+     END) AS expired";
 
 pub struct Db {
     connection: Mutex<Connection>,
@@ -137,14 +151,6 @@ impl Db {
         ] {
             Self::ensure_column(&connection, column, definition)?;
         }
-
-        // Rows written before expiry validation existed may hold a value SQLite
-        // cannot parse. Treat those as "no expiry" once.
-        connection.execute_batch(
-            "UPDATE fuses
-             SET expires_at = NULL
-             WHERE expires_at IS NOT NULL AND datetime(expires_at) IS NULL;",
-        )?;
 
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS accounts (
@@ -224,8 +230,10 @@ impl Db {
                AND blown = 0
                AND (
                  expires_at IS NULL
-                 OR datetime(expires_at) IS NULL
-                 OR datetime(expires_at) > datetime('now')
+                 OR (
+                   datetime(expires_at) IS NOT NULL
+                   AND datetime(expires_at) > datetime('now')
+                 )
                )
                AND (max_downloads IS NULL OR download_count < max_downloads)",
             params![id],
@@ -264,7 +272,13 @@ impl Db {
             "SELECT {FUSE_COLUMNS} FROM fuses
              WHERE blown = 0
                AND (
-                 (expires_at IS NOT NULL AND datetime(expires_at) <= datetime('now'))
+                 (
+                   expires_at IS NOT NULL
+                   AND (
+                     datetime(expires_at) IS NULL
+                     OR datetime(expires_at) <= datetime('now')
+                   )
+                 )
                  OR (max_downloads IS NOT NULL AND download_count >= max_downloads)
                )"
         ))?;
@@ -375,6 +389,70 @@ impl Db {
     pub fn delete_fuses_by_account(&self, account_id: &str) -> Result<usize, rusqlite::Error> {
         self.lock()
             .execute("DELETE FROM fuses WHERE account_id = ?1", params![account_id])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_temp_db() -> (Db, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "fuse-test-{}.db",
+            crate::security::nanoid(12)
+        ));
+        (Db::open(&path).unwrap(), path)
+    }
+
+    fn insert(db: &Db, id: &str, expires_at: Option<&str>) {
+        db.insert_fuse(&NewFuse {
+            id,
+            original_name: "file.bin",
+            file_path: "",
+            size: 1,
+            password_hash: None,
+            max_downloads: None,
+            expires_at,
+            owner_token_hash: "owner-hash",
+            claim_code_hash: None,
+            claim_required: false,
+            claimed: true,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_expiry_counts_as_expired() {
+        let (db, path) = open_temp_db();
+
+        insert(&db, "future", Some("2999-01-01 00:00:00"));
+        insert(&db, "past", Some("2000-01-01 00:00:00"));
+        insert(&db, "garbage", Some("not a date"));
+        insert(&db, "missing", None);
+
+        assert_eq!(db.get_by_id("future").unwrap().unwrap().expired, 0);
+        assert_eq!(db.get_by_id("past").unwrap().unwrap().expired, 1);
+        assert_eq!(db.get_by_id("garbage").unwrap().unwrap().expired, 1);
+        assert_eq!(db.get_by_id("missing").unwrap().unwrap().expired, 0);
+
+        assert!(db.reserve_download_slot("future").unwrap());
+        assert!(!db.reserve_download_slot("past").unwrap());
+        assert!(!db.reserve_download_slot("garbage").unwrap());
+        assert!(db.reserve_download_slot("missing").unwrap());
+
+        let mut expired: Vec<String> = db
+            .get_expired()
+            .unwrap()
+            .into_iter()
+            .map(|fuse| fuse.id)
+            .collect();
+        expired.sort();
+        assert_eq!(expired, vec!["garbage".to_string(), "past".to_string()]);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
     }
 }
 

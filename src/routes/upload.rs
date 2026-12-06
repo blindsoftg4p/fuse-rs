@@ -128,7 +128,7 @@ pub async fn start(
         .map_err(ApiError::from)?;
 
     let state_json = json!({
-        "createdAt": chrono::Utc::now().to_rfc3339(),
+        "createdAt": crate::time::now_rfc3339_millis(),
         "totalSize": total_size,
     });
 
@@ -969,6 +969,9 @@ fn parse_upload_integer_str(value: Option<&str>) -> Option<i64> {
 /// Expiries are stored as SQLite datetime strings ("YYYY-MM-DD HH:MM:SS", UTC).
 /// Reject anything else so a typo cannot create a share link that never expires.
 pub fn parse_expires_at(value: Option<&str>) -> Result<Option<String>, ApiError> {
+    /// Ten years, matching the Node server's cap.
+    const MAX_EXPIRY_DAYS: i64 = 3650;
+
     let Some(raw) = value else {
         return Ok(None);
     };
@@ -977,14 +980,14 @@ pub fn parse_expires_at(value: Option<&str>) -> Result<Option<String>, ApiError>
         return Ok(None);
     }
 
-    let parsed = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
-        .map_err(|_| ApiError::bad_request("Expiry date is invalid."))?;
-    let now = chrono::Utc::now().naive_utc();
+    let parsed = crate::time::parse_sqlite_datetime(raw)
+        .ok_or_else(|| ApiError::bad_request("Expiry date is invalid."))?;
+    let now = crate::time::now_unix();
 
     if parsed <= now {
         return Err(ApiError::bad_request("Expiry date must be in the future."));
     }
-    if parsed > now + chrono::Duration::days(3650) {
+    if parsed > now + MAX_EXPIRY_DAYS * 86_400 {
         return Err(ApiError::bad_request(
             "Expiry date is too far in the future.",
         ));
@@ -1050,6 +1053,11 @@ mod tests {
         assert!(parse_expires_at(Some("2020-01-01 00:00:00")).is_err());
         assert!(parse_expires_at(Some("nonsense")).is_err());
         assert!(parse_expires_at(Some("2100-13-01 00:00:00")).is_err());
+        // A well-formed but impossible future date must not roll into March.
+        assert!(parse_expires_at(Some("2027-02-29 00:00:00")).is_err());
+        // The ISO form SQLite itself parses but the validator does not would
+        // reopen the "never expires" hole, so it stays rejected.
+        assert!(parse_expires_at(Some("2030-01-01T00:00:00Z")).is_err());
     }
 
     #[test]

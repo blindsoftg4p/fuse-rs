@@ -3,21 +3,43 @@ name: CI
 on:
   push:
   pull_request:
+  # An advisory can be published without a commit, so re-check dependencies on a
+  # schedule instead of only when the code changes.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+# Every job only reads the repository: nothing here writes a release, comments on
+# a pull request or creates a check run.
+permissions:
+  contents: read
 
 jobs:
   test:
     name: Build and test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      # `dtolnay/rust-toolchain` takes the toolchain name from its ref (`@stable`),
+      # so unlike the other actions it cannot be pinned to a commit SHA.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
 
   tls:
     name: Build with TLS
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: dtolnay/rust-toolchain@stable
       # `tls` pulls in aws-lc-rs, which needs cmake and a C compiler. This is
       # the build that cannot be verified on the development machine.
@@ -27,8 +49,8 @@ jobs:
     name: Audit dependencies
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2
         with:
           tool: cargo-audit
       # `cargo audit` exits nonzero only for vulnerabilities. Unmaintained
