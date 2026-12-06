@@ -28,6 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2.0.0
+      - uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit
+      # `cargo audit` exits nonzero only for vulnerabilities. Unmaintained
+      # crates come out as warnings, so the job does not fail on those alone.
+      - run: cargo audit
